@@ -21,11 +21,12 @@ export interface Turn {
   attachments?: string[];
 }
 
+/** Starter questions, matched to the client's library (P18); each is answerable from at least one paper in it. */
 export const SUGGESTIONS = [
-  "How fast do gut enzymes break PLA microplastics into nanoplastics?",
-  "Which green solvents help extract antioxidants from orange peel?",
-  "Can bacterial cellulose be used in food packaging?",
-  "Why do some mycelium composites absorb more water than others?",
+  "List the biopolymers used to make paper hydrophobic",
+  "How does natural rubber latex improve the water resistance of paper?",
+  "Which non-fluorinated coatings make paper grease resistant?",
+  "How does calcium affect the water vapour permeability of alginate films?",
 ];
 
 const ERROR_COPY: Record<TurnError, string> = {
@@ -122,7 +123,7 @@ function Empty({ onAsk, children }: { onAsk: (q: string) => void; children: Reac
       <section className="motion-fade mx-auto flex min-h-full w-full max-w-(--spacing-column) flex-col justify-center px-4 py-8 md:px-6">
         <h1 className="text-center text-h1 leading-tight font-semibold">What would you like to research?</h1>
         <p className="mt-2 text-center text-muted">
-          Answers from curated papers on sustainable materials, with every source cited. Add your own PDF with
+          Answers only from the papers in your library, with every source cited. Add your own PDF with
           +.
         </p>
         <div className="mt-8">{children}</div>
@@ -424,7 +425,7 @@ function Composer({
               ? library
                 ? "Ask about your PDF or the library…"
                 : "Ask about your PDF…"
-              : "Ask about biopolymers, green chemistry, packaging…"
+              : "Ask about paper coatings, natural rubber latex, alginate films…"
           }
           className="field-sizing-content block max-h-48 min-h-14 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 leading-ui outline-none placeholder:text-muted"
         />

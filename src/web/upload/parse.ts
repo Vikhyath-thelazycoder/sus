@@ -46,11 +46,18 @@ export interface ParseOptions {
   ocr?: (page: PDFPageProxy) => Promise<{ items: RawItem[]; confidence: number }>;
   /** Extra getDocument options (the browser worker passes an OffscreenCanvas factory for OCR rendering). */
   docOptions?: Record<string, unknown>;
+  /** Known title and year (the bulk loader's curated list); they replace the guess in every chunk's header. */
+  title?: string;
+  year?: number | null;
+  /** Size caps; default to the upload caps (UPLOAD). The bulk loader passes its own (LOADER). */
+  maxFileBytes?: number;
+  maxChars?: number;
+  maxChunks?: number;
 }
 
 /** Cheap checks before pdf.js ever sees the bytes: size cap and the `%PDF-` magic bytes. */
-export function checkBytes(data: Uint8Array): void {
-  if (data.byteLength > UPLOAD.maxFileBytes) throw new UploadError("too-big");
+export function checkBytes(data: Uint8Array, maxFileBytes: number = UPLOAD.maxFileBytes): void {
+  if (data.byteLength > maxFileBytes) throw new UploadError("too-big");
   if (String.fromCharCode(...data.subarray(0, 5)) !== "%PDF-") throw new UploadError("not-pdf");
 }
 
@@ -70,9 +77,10 @@ export async function parseUpload(
   data: Uint8Array,
   fileName: string,
   getDocument: typeof GetDocument,
-  { onStep = () => {}, maxPages = UPLOAD.maxPages, ocr, docOptions = {} }: ParseOptions = {},
+  { onStep = () => {}, maxPages = UPLOAD.maxPages, ocr, docOptions = {}, title: knownTitle, year = null,
+    maxFileBytes = UPLOAD.maxFileBytes, maxChars = UPLOAD.maxChars, maxChunks = UPLOAD.maxChunks }: ParseOptions = {},
 ): Promise<ParsedUpload> {
-  checkBytes(data);
+  checkBytes(data, maxFileBytes);
   onStep("reading");
   // No XFA, no embedded fonts, no system fonts: text only. pdf.js 6 never evaluates PDF JavaScript.
   const task = getDocument({
@@ -104,15 +112,18 @@ export async function parseUpload(
       onStep("ocr", textless.length, textless.length);
     }
     const chars = raw.reduce((n, p) => n + p.items.reduce((m, it) => m + it.str.length, 0), 0);
-    if (chars > UPLOAD.maxChars) throw new UploadError("too-much-text");
+    if (chars > maxChars) throw new UploadError("too-much-text");
 
     onStep("splitting");
     const parsed = parsePaper(raw);
     if (parsed.scanned || !parsed.sections.length) throw new UploadError("scanned");
     if (parsed.sections.length > 200) throw new UploadError("unreadable");
-    const title = (parsed.title && cleanText(parsed.title).trim().slice(0, 300)) || titleFromName(fileName);
-    const chunks = chunkPaper(parsed.sections, title, null);
-    if (chunks.length > UPLOAD.maxChunks) throw new UploadError("too-much-text");
+    const title =
+      (knownTitle && cleanText(knownTitle).trim().slice(0, 300)) ||
+      (parsed.title && cleanText(parsed.title).trim().slice(0, 300)) ||
+      titleFromName(fileName);
+    const chunks = chunkPaper(parsed.sections, title, year);
+    if (chunks.length > maxChunks) throw new UploadError("too-much-text");
     if (chunks.some((c) => c.text.length > 4000)) throw new UploadError("unreadable");
     return {
       title,

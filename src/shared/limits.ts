@@ -18,3 +18,17 @@ export const UPLOAD = {
   staleMs: 60 * 60 * 1000,
   parseTimeoutMs: 60_000,
 } as const;
+
+/**
+ * Bulk loader caps for the shared library (T-18.3). Bigger than upload caps: the loader runs on our machine, not in a
+ * user's browser, and theses and conference books pass 100 pages. The server still caps one paper at 200 sections
+ * and 10,000 chunks (admin-papers schema).
+ */
+export const LOADER = {
+  maxPages: 500,
+  maxFileBytes: 200 * 1024 * 1024,
+  maxChars: 8_000_000,
+  maxChunks: 5000,
+  /** Chunks per request (the server accepts up to 32). */
+  chunksPerRequest: 20,
+} as const;

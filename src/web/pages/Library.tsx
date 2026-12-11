@@ -11,20 +11,14 @@ import {
 import { Badge, Icon, Skeleton } from "../ui";
 import { AttachmentChip } from "../Conversation";
 import { useAttachments, type UploadDeps } from "../upload/useAttachments";
+import { LIBRARY_TOPICS } from "../../shared/library";
 
 /** Library uploads belong to no chat (T-7.13). */
 const NO_CHAT = async () => undefined;
 
 /** Library (T-6.2): curated papers and the viewer's own uploads, with search and topic filters, and a detail view. */
 
-const TOPICS = [
-  { id: "all", label: "All" },
-  { id: "biopolymers", label: "Biopolymers" },
-  { id: "green-chemistry", label: "Green chemistry" },
-  { id: "packaging", label: "Packaging" },
-  { id: "biomaterials", label: "Biomaterials" },
-  { id: "uploads", label: "Your uploads" },
-] as const;
+const TOPICS = [{ id: "all", label: "All" }, ...LIBRARY_TOPICS, { id: "uploads", label: "Your uploads" }] as const;
 type TopicId = (typeof TOPICS)[number]["id"];
 
 const topicLabel = (t: string | null) => TOPICS.find((x) => x.id === t)?.label ?? null;
@@ -83,7 +77,7 @@ export function Library({ onOpen, uploadDeps }: { onOpen: (id: string) => void; 
       <div className="mx-auto w-full max-w-(--spacing-column) px-4 py-8 md:px-6">
         <h1 className="text-h2 font-semibold">Library</h1>
         <p className="mt-1 text-muted">
-          The open-access papers answers come from{hasUploads ? ", plus your uploads" : ""}.
+          The shared library every answer comes from{hasUploads ? ", plus your uploads" : ""}.
         </p>
 
         <p className="mt-3 text-small text-muted">
@@ -134,7 +128,9 @@ export function Library({ onOpen, uploadDeps }: { onOpen: (id: string) => void; 
           className="mt-6 min-h-(--spacing-touch) w-full rounded-(--radius-card) border border-control bg-surface px-4 leading-ui outline-none placeholder:text-muted focus-visible:border-accent"
         />
         <div role="group" aria-label="Filter by topic" className="mt-3 flex flex-wrap gap-2">
-          {TOPICS.filter((t) => t.id !== "uploads" || hasUploads).map((t) => (
+          {TOPICS.filter((t) =>
+            t.id === "all" ? true : t.id === "uploads" ? hasUploads : (papers ?? []).some((p) => p.topic === t.id),
+          ).map((t) => (
             <button
               key={t.id}
               type="button"

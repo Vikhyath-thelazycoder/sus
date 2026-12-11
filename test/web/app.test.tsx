@@ -96,7 +96,7 @@ describe("chat view (T-5.3, T-5.5)", () => {
     await user.click(within(list).getAllByRole("button")[0]!);
     await screen.findByText(/Nanoplastics peak/);
     expect(calls.find((c) => c.url === "/api/chat")!.body).toMatchObject({
-      question: expect.stringContaining("gut enzymes"),
+      question: expect.stringContaining("make paper hydrophobic"),
     });
   });
 
@@ -432,7 +432,9 @@ describe("library (T-6.2)", () => {
     await user.type(screen.getByRole("searchbox", { name: "Search papers" }), "cellulose 2019");
     expect(list()).toHaveLength(1);
     await user.clear(screen.getByRole("searchbox", { name: "Search papers" }));
-    await user.click(screen.getByRole("button", { name: "Biopolymers" }));
+    // Topics with no papers get no chip.
+    expect(screen.queryByRole("button", { name: "Natural fibres" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Biopolymer films" }));
     expect(list().map((t) => t.slice(0, 20))).toEqual(["Pseudomonas Species "]);
     await user.click(screen.getByRole("button", { name: "Your uploads" }));
     expect(list()[0]).toContain("Your upload · unverified");

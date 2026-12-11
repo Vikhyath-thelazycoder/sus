@@ -1,10 +1,10 @@
 schema_version: 1
 plan_path: docs/IMPLEMENTATION_PLAN.md
-plan_sha256: 42e53afc4b0ef9b599a47778225fbe82cb74327b722e4ccd95715538f18b41f2
-plan_size: 76922
-plan_mtime_ns: 1794728796787974273
-built: '2026-11-15T07:46:36+00:00'
-current_phase: P9
+plan_sha256: 623df1ec0cfdf2c1af3f3a04eea855379eacb72f4fc9fc0301eec3d6dd08ddf5
+plan_size: 87540
+plan_mtime_ns: 1794761639304091206
+built: '2026-11-15T16:54:00+00:00'
+current_phase: P18
 phases:
 - phase_id: P1
   phase_name: Foundations and platform check
@@ -56,8 +56,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/evidence/P1.md
   section:
-    start: 5922
-    end: 9024
+    start: 6207
+    end: 9309
 - phase_id: P2
   phase_name: Paper ingestion
   status: VERIFIED
@@ -112,8 +112,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/evidence/P2.md
   section:
-    start: 9024
-    end: 12047
+    start: 9309
+    end: 12332
 - phase_id: P3
   phase_name: Retrieval and evaluation
   status: VERIFIED
@@ -156,8 +156,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/evidence/P3.md
   section:
-    start: 12047
-    end: 14357
+    start: 12332
+    end: 14642
 - phase_id: P4
   phase_name: Answer generation
   status: VERIFIED
@@ -204,8 +204,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/evidence/P4.md
   section:
-    start: 14357
-    end: 16995
+    start: 14642
+    end: 17280
 - phase_id: P5
   phase_name: UI foundation and chat
   status: VERIFIED
@@ -244,8 +244,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/evidence/P5.md
   section:
-    start: 16995
-    end: 19100
+    start: 17280
+    end: 19385
 - phase_id: P6
   phase_name: Library and chat history
   status: VERIFIED
@@ -279,8 +279,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/evidence/P6.md
   section:
-    start: 19100
-    end: 20425
+    start: 19385
+    end: 20710
 - phase_id: P7
   phase_name: PDF uploads
   status: VERIFIED
@@ -354,8 +354,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/evidence/P7.md
   section:
-    start: 20425
-    end: 25138
+    start: 20710
+    end: 25423
 - phase_id: P8
   phase_name: Hardening and demo launch
   status: INTENTIONALLY_DEFERRED
@@ -399,8 +399,93 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 25138
-    end: 28189
+    start: 25423
+    end: 28474
+- phase_id: P18
+  phase_name: Phase 1 prototype for the client (active, 2026-11-15)
+  status: PLANNED
+  objective: 'The 2026-11-15 call cut the scope (D-031). The professor pays out of his own pocket and found the ₹75,000 production
+    quote too much. He wants a **cheap, single-user prototype that excites his management**: his PDFs (scanned or not) are
+    loaded on our side, and questions are answered **only from those papers, with references**. His example: "List the biopolymers
+    used to make paper hydrophobic", then "List the references". Most of this already exists in P1–P7, so the work is loading
+    his library, proving answer quality on his papers, and keeping it private. **Free plan first, paid later (D-032):** test
+    everything on Cloudflare''s free plan with a sample of his PDFs. Move to Workers Paid (USD 5/month) only to load the full
+    library (about 1,000 PDFs), after the owner says go.'
+  active_tasks: []
+  tasks:
+  - id: T-18.1
+    title: 'Free-plan budget in config: the limits above as named settings. The bulk loader and the app read them and stop
+      with a clear message before a quota runs out'
+    status: PLANNED
+  - id: T-18.2
+    title: Measure Worker CPU on the free plan for `/api/ask` (with streaming), the upload routes and `/api/health` on the
+      dev Worker (Workers Observability CPU time, 20+ runs each)
+    status: PLANNED
+  - id: T-18.3
+    title: 'Bulk loader for the client''s PDFs: extend `scripts/ingest.ts` so it needs no metadata JSON (title and year from
+      the PDF, fallback to the file name); OCR scanned pages in Node with the same tesseract.js setup as the browser (today
+      it skips them); skip files already loaded (file hash), so a re-run resumes; per-file page and size caps from config
+      (theses can pass 100 pages)'
+    status: PLANNED
+  - id: T-18.4
+    title: 'Load the professor''s sample (within the free budget, about 100 PDFs) into the library and **measure per paper**:
+      passages, vectors, D1 MB, OCR time, embedding neurons. Work out the numbers for 1,000 papers'
+    status: PLANNED
+  - id: T-18.5
+    title: 'Question test on his papers: 10–15 questions covering specific facts, "explain X", **"list all X" across papers**
+      (his hydrophobic-paper example), the **"list the references" follow-up**, and 3 out-of-library questions that must be
+      declined. Expected sources come from the professor, or we check them by hand'
+    status: PLANNED
+  - id: T-18.6
+    title: 'Fix only what T-18.5 shows is broken. Likely spots: list questions miss papers because top-k returns several passages
+      from the same paper (fix: more passages and at most N per paper, from config); "list the references" searches again
+      instead of reusing the previous answer''s sources (fix: build the follow-up from the papers cited in the last answer)'
+    status: PLANNED
+  - id: T-18.7
+    title: 'Single-user access: one shared password (secret in env, never in code) checked on every page and every `/api/*`
+      route; HMAC-signed cookie; after N wrong tries, a lockout of M minutes (both from config)'
+    status: PLANNED
+  - id: T-18.8
+    title: '**After the owner''s go:** switch to Workers Paid (USD 5/month); move the app from Render to Workers (Render retires,
+      D-021); load the rest of the library (up to about 1,000 PDFs) with T-18.3; re-run T-18.5 on the full library. The owner
+      runs the production commands'
+    status: PLANNED
+  - id: T-18.10
+    title: '**Export answers as PDF, Word or Excel, on request only.** Answers always come as normal text in the chat first;
+      nothing is turned into a file by default. **Only when the user asks** ("put these answers in a PDF / Word file / Excel
+      sheet", or a download button under an answer) is a properly laid-out file made: aligned headings, paragraphs, numbered
+      lists, tables with fixed column widths, page margins and page numbers (PDF/Word), frozen header row and wrapped cells
+      (Excel). **SustainIQ branding in all three formats:** the SustainIQ name at the top in the app''s palette (DESIGN.md),
+      a footer line "Generated by SustainIQ · <date> · answers only from your library", and file names like `SustainIQ_<topic>_<date>`;
+      Excel gets a branded title row and coloured header row. No AI model or provider name appears anywhere in the file (client
+      rule). If the professor sends a logo, it is set in config and used in all three; until then the wordmark is used. The
+      LLM rewrites **only the chat''s own answers and their cited sources** into a fixed JSON shape (title, sections, tables,
+      references); it adds no new facts, and every claim keeps its citation. The **browser** builds the file, so the Worker
+      does no extra CPU work (free plan): PDF via a print layout (no new library), Word via the `docx` package, Excel via
+      SheetJS (tables become sheets, plus a References sheet). File names and size caps come from config'
+    status: PLANNED
+  - id: T-18.9
+    title: 'Revised quote for Phase 1: a small fixed fee (load and tune his library, password, PDF/Word/Excel export, hand-over),
+      monthly running cost (free plan ₹0 while testing; about ₹450/month on Workers Paid + LLM from T-18.4 measurements),
+      the exclusions list above, and the Phase 1 fee credited toward Phase 2 if it goes ahead'
+    status: PLANNED
+  dependencies:
+  - P7
+  affected_paths:
+  - scripts/**
+  - src/worker/**
+  - src/shared/**
+  - wrangler.toml
+  - docs/evidence/P18.md
+  - docs/quotation/**
+  security_flags: true
+  design_flags: true
+  testing_flags: true
+  last_updated: null
+  evidence_pointer: docs/evidence/P18.md
+  section:
+    start: 28474
+    end: 38312
 - phase_id: P9
   phase_name: Audit and technical decisions (BP Phase 0)
   status: PLANNED
@@ -490,8 +575,8 @@ phases:
   last_updated: null
   evidence_pointer: docs/audit/AUDIT_REPORT.md
   section:
-    start: 30302
-    end: 37797
+    start: 40579
+    end: 48074
 - phase_id: P10
   phase_name: Demo cleanup
   status: PLANNED
@@ -532,8 +617,8 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 37797
-    end: 40252
+    start: 48074
+    end: 50529
 - phase_id: P11
   phase_name: 'Production foundation: accounts, libraries, categories (BP Workstream A)'
   status: PLANNED
@@ -589,8 +674,8 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 40252
-    end: 44108
+    start: 50529
+    end: 54385
 - phase_id: P12
   phase_name: Durable ingestion with no size limit (BP Workstream B)
   status: PLANNED
@@ -648,8 +733,8 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 44108
-    end: 47895
+    start: 54385
+    end: 58172
 - phase_id: P13
   phase_name: Retrieval, evidence and answers (BP Workstream C)
   status: PLANNED
@@ -696,8 +781,8 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 47895
-    end: 50852
+    start: 58172
+    end: 61129
 - phase_id: P14
   phase_name: Production UI and admin, in the owner's colours
   status: PLANNED
@@ -739,8 +824,8 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 50852
-    end: 53064
+    start: 61129
+    end: 63341
 - phase_id: P15
   phase_name: Production hardening and launch
   status: PLANNED
@@ -800,8 +885,8 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 53064
-    end: 57062
+    start: 63341
+    end: 67339
 - phase_id: P16
   phase_name: Research outputs and growth (BP Phase 2, after a successful launch)
   status: PLANNED
@@ -833,8 +918,8 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 57062
-    end: 58671
+    start: 67339
+    end: 68948
 - phase_id: P17
   phase_name: Institution rollout (BP Phase 3, after management approves)
   status: PLANNED
@@ -871,5 +956,5 @@ phases:
   last_updated: null
   evidence_pointer: null
   section:
-    start: 58671
-    end: 61867
+    start: 68948
+    end: 72144

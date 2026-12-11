@@ -22,3 +22,7 @@ data/parsed/
 
 # OCR engine copied from node_modules at build time (scripts/copy-ocr-assets.mjs)
 public/ocr/
+
+# The client's papers are confidential: never in git (P18). The zips as received, and the unpacked library folder.
+/private pdfs/
+data/client-library/

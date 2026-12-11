@@ -5,24 +5,34 @@ import type { AppEnv } from "../types";
 import { parseJson } from "../security/errors";
 import { cleanText } from "../../shared/text";
 import { deleteVectors, embed, upsertVectors } from "../platform";
+import { flushTombstones } from "../cron";
+import { LIBRARY_TOPIC_IDS } from "../../shared/library";
+import { libraryKey, paperIdFor } from "../../shared/ids";
 
-/** Curated papers (T-2.6). Only reachable with the admin token; everything here is owned by "public". */
+export { paperIdFor };
+
+/**
+ * The shared library (T-2.6, T-18.3). Only reachable with the admin token; everything here is owned by "public",
+ * so every user sees it. The client's papers often have no DOI, licence or public link (patents, seminar slides,
+ * accepted manuscripts): those fields are optional, and a paper without a DOI is keyed by its file's SHA-256.
+ */
 const OWNER = "public";
-const TOPICS = ["biopolymers", "green-chemistry", "packaging", "biomaterials"] as const;
 
 const page = z.number().int().min(1).max(500);
+const PAPER_ID = /^p_[0-9a-f]{24}$/;
 const createSchema = z.strictObject({
   paper: z.strictObject({
-    doi: z.string().regex(/^10\.\d{4,9}\/\S{1,200}$/),
+    doi: z.string().regex(/^10\.\d{4,9}\/\S{1,200}$/).nullable().default(null),
+    fileHash: z.string().regex(/^[0-9a-f]{64}$/).nullable().default(null),
     title: z.string().min(3).max(500),
     authors: z.array(z.string().max(200)).max(50),
     year: z.number().int().min(1900).max(2100).nullable(),
     journal: z.string().max(300).nullable(),
-    license: z.string().max(50),
-    sourceUrl: z.url({ protocol: /^https$/ }).max(1000),
-    topic: z.enum(TOPICS),
+    license: z.string().max(50).nullable().default(null),
+    sourceUrl: z.url({ protocol: /^https$/ }).max(1000).nullable().default(null),
+    topic: z.enum(LIBRARY_TOPIC_IDS).nullable().default(null),
     pages: page,
-  }),
+  }).refine((p) => p.doi || p.fileHash, { message: "doi or fileHash required" }),
   sections: z
     .array(z.strictObject({ name: z.string().min(1).max(200), text: z.string().min(1).max(100_000), pageStart: page, pageEnd: page }))
     .min(1)
@@ -43,11 +53,6 @@ const chunksSchema = z.strictObject({
     .max(32),
 });
 
-/** Deterministic ID from owner + DOI, so re-ingesting a paper replaces it instead of duplicating it. */
-export async function paperIdFor(owner: string, doi: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${owner}:${doi.toLowerCase()}`));
-  return `p_${[...new Uint8Array(digest)].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
 export const sectionId = (paperId: string, i: number) => `${paperId}:s${i}`;
 export const chunkId = (paperId: string, idx: number) => `${paperId}:c${idx}`;
 
@@ -56,7 +61,7 @@ export const adminPapers = new Hono<AppEnv>();
 adminPapers.post("/papers", async (c) => {
   const { paper, sections } = await parseJson(c, createSchema);
   const db = c.env.DB;
-  const paperId = await paperIdFor(OWNER, paper.doi);
+  const paperId = await paperIdFor(OWNER, libraryKey(paper));
 
   // Replace any earlier version: its vectors first (D1 cascade removes rows and keyword-index entries).
   const old = await db.prepare("SELECT id FROM chunks WHERE paper_id = ?1").bind(paperId).all<{ id: string }>();
@@ -94,7 +99,7 @@ adminPapers.post("/papers", async (c) => {
 
 adminPapers.post("/papers/:id/chunks", async (c) => {
   const paperId = c.req.param("id");
-  if (!/^p_[0-9a-f]{24}$/.test(paperId)) throw new HTTPException(400, { message: "Invalid request" });
+  if (!PAPER_ID.test(paperId)) throw new HTTPException(400, { message: "Invalid request" });
   const { chunks } = await parseJson(c, chunksSchema);
   const db = c.env.DB;
 
@@ -127,4 +132,37 @@ adminPapers.post("/papers/:id/chunks", async (c) => {
     chunks.map((ch, i) => ({ id: chunkId(paperId, ch.idx), values: vectors[i]!, metadata: { owner_id: OWNER, paper_id: paperId } })),
   );
   return c.json({ stored: chunks.length });
+});
+
+/** The whole shared library, newest first: the bulk loader uses it to skip finished papers and find ones to remove. */
+adminPapers.get("/papers", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    "SELECT id, title, doi, status, pages FROM papers WHERE owner_id = ?1 ORDER BY created_at DESC",
+  )
+    .bind(OWNER)
+    .all<{ id: string; title: string; doi: string | null; status: string; pages: number | null }>();
+  return c.json({ papers: results });
+});
+
+/**
+ * Remove one library paper with its passages, keyword entries and vectors. Same order as upload deletion
+ * (cron.ts): vector IDs are tombstoned in the batch that deletes the rows, so a Vectorize failure is finished later.
+ */
+adminPapers.delete("/papers/:id", async (c) => {
+  const paperId = c.req.param("id");
+  if (!PAPER_ID.test(paperId)) throw new HTTPException(400, { message: "Invalid request" });
+  const db = c.env.DB;
+  const found = await db.prepare("SELECT id FROM papers WHERE id = ?1 AND owner_id = ?2").bind(paperId, OWNER).first();
+  if (!found) throw new HTTPException(404, { message: "Not found" });
+  const now = Date.now();
+  await db.batch([
+    db
+      .prepare("INSERT OR IGNORE INTO vector_tombstones (id, created_at) SELECT id, ?2 FROM chunks WHERE paper_id = ?1 AND owner_id = ?3")
+      .bind(paperId, now, OWNER),
+    db.prepare("DELETE FROM chunks WHERE paper_id = ?1 AND owner_id = ?2").bind(paperId, OWNER),
+    db.prepare("DELETE FROM sections WHERE paper_id = ?1").bind(paperId),
+    db.prepare("DELETE FROM papers WHERE id = ?1 AND owner_id = ?2").bind(paperId, OWNER),
+  ]);
+  const vectors = await flushTombstones(c.env, 5000);
+  return c.json({ deleted: paperId, vectors });
 });

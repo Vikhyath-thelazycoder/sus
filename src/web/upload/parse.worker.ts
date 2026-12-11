@@ -3,6 +3,7 @@ import { getDocument, type PDFPageProxy } from "pdfjs-dist";
 import * as pdfjsWorker from "pdfjs-dist/build/pdf.worker.mjs";
 import { createWorker, PSM, type Worker as OcrWorker } from "tesseract.js";
 import type { RawItem } from "../../shared/pdf/types";
+import { addOcrItems, OCR_WIDTH_PX, type Box, type OcrBlocks } from "../../shared/pdf/ocr-items";
 import { parseUpload, UploadError } from "./parse";
 
 // We are already off the main thread, so pdf.js runs its worker code right here (its "fake worker" mode) instead of
@@ -29,11 +30,6 @@ class OffscreenCanvasFactory {
     c.context = null;
   }
 }
-
-/** OCR width ≈ 240 dpi for an A4/Letter page: measured on the owner's scan, 2400 px read only ~1% more words, much slower. */
-const OCR_WIDTH_PX = 2000;
-const MIN_LINE_CONFIDENCE = 40;
-const MIN_WORD_CONFIDENCE = 30;
 
 let ocrWorker: Promise<OcrWorker> | null = null;
 // Self-hosted (public/ocr, copied at build time): no CDN, and the CSP stays 'self' (no blob: workers).
@@ -79,51 +75,10 @@ async function ocrPage(page: PDFPageProxy): Promise<{ items: RawItem[]; confiden
   return { items, confidence };
 }
 
-type Box = { x0: number; y0: number; x1: number; y1: number };
-const overlaps = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
-
-/**
- * OCR one image and add its words as positioned items in PDF coordinates, skipping lines that overlap text we
- * already have. Words, not tesseract's lines: on tight two-column papers tesseract joins lines across the gutter,
- * while our layout code (the same as for text PDFs) splits rows at gaps wider than ~1 em and orders the columns.
- */
-async function readInto(
-  image: OffscreenCanvas,
-  scale: number,
-  pageHeight: number,
-  items: RawItem[],
-  covered: Box[],
-) {
+/** OCR one image and add its words to `items` (shared mapping: src/shared/pdf/ocr-items.ts). */
+async function readInto(image: OffscreenCanvas, scale: number, pageHeight: number, items: RawItem[], covered: Box[]) {
   const { data } = await (await ocr()).recognize(image as never, {}, { blocks: true });
-  const fresh: Box[] = [];
-  for (const block of data.blocks ?? [])
-    for (const para of block.paragraphs)
-      for (const line of para.lines) {
-        if (line.confidence < MIN_LINE_CONFIDENCE) continue;
-        const box = {
-          x0: line.bbox.x0 / scale,
-          y0: line.bbox.y0 / scale,
-          x1: line.bbox.x1 / scale,
-          y1: line.bbox.y1 / scale,
-        };
-        if (covered.some((c) => overlaps(c, box))) continue;
-        fresh.push(box);
-        const heights = line.words.map((w) => w.bbox.y1 - w.bbox.y0).sort((a, b) => a - b);
-        const size = Math.round(((heights[heights.length >> 1] ?? 0) / scale) * 10) / 10; // median ≈ font size
-        const baseline = (line.baseline.y0 + line.baseline.y1) / 2;
-        for (const w of line.words) {
-          const str = w.text.trim();
-          if (!str || w.confidence < MIN_WORD_CONFIDENCE) continue;
-          items.push({
-            str,
-            x: w.bbox.x0 / scale,
-            y: pageHeight - baseline / scale, // pdf.js coordinates: origin bottom-left, y = baseline
-            width: (w.bbox.x1 - w.bbox.x0) / scale,
-            size,
-          });
-        }
-      }
-  covered.push(...fresh);
+  addOcrItems(data as OcrBlocks, scale, pageHeight, items, covered);
   return data.confidence;
 }
 

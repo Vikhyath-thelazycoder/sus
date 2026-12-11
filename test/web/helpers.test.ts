@@ -58,7 +58,7 @@ describe("routing and history helpers", () => {
       upload: false,
     } as Paper;
     expect(matches(p, "ali 2023", "all")).toBe(true);
-    expect(matches(p, "biopolymers", "all")).toBe(true);
+    expect(matches(p, "biopolymer", "all")).toBe(true);
     expect(matches(p, "", "packaging")).toBe(false);
     expect(matches(p, "", "uploads")).toBe(false);
     expect(matches(p, "pla pbat", "all")).toBe(false);

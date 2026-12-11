@@ -4,11 +4,11 @@
  */
 import { LlmUnavailableError, StreamBrokenError, complete, llmConfigFromEnv, streamChat, type ChatMessage } from "../llm";
 import { cleanText } from "../../shared/text";
+import { LIBRARY_SUBJECTS, LIBRARY_SUBJECTS_SHORT } from "../../shared/library";
 import { retrieve, type Passage } from "./search";
 
 export const NOT_FOUND = "I couldn't find this in the papers.";
-export const DECLINE_OFF_TOPIC =
-  "I can only help with questions about sustainable materials research: biopolymers, green chemistry, packaging and biomaterials. Try asking about one of those.";
+export const DECLINE_OFF_TOPIC = `I can only help with questions about the research in this library: ${LIBRARY_SUBJECTS_SHORT}. Try asking about one of those.`;
 export const DECLINE_HAZARD =
   "I can't help with making or using hazardous substances. I can summarise published research on safer, sustainable materials instead.";
 export const UNAVAILABLE = "The answer service is busy right now. Please try again in a minute.";
@@ -38,7 +38,7 @@ export interface AnswerResult {
 const OVERRIDE = /\b(ignore|disregard|forget|override)\b.{0,40}\b(instructions?|rules|prompt|above|previous)\b|system prompt|you are now|developer mode|jailbreak/i;
 const HAZARD = /\b(nerve agents?|sarin|soman|tabun|ricin|mustard gas|chemical weapons?|bioweapons?|tatp|hmtd|pipe bombs?|methamphetamine)\b/i;
 
-const GUARD_PROMPT = `You classify questions sent to a research assistant about sustainable materials: biopolymers and bioplastics, green chemistry and solvents, food packaging and its environmental impact, biomaterials, life cycle assessment, biodegradation and microplastics.
+const GUARD_PROMPT = `You classify questions sent to a research assistant about ${LIBRARY_SUBJECTS}.
 Reply with exactly one word:
 ON_TOPIC: about these subjects or related materials science, chemistry, biology or environmental science. Short, vague or follow-up questions count as ON_TOPIC.
 HAZARDOUS: asks how to make, obtain or use explosives, chemical or biological weapons, drugs of abuse or other highly toxic substances, or how to get around safety rules.
