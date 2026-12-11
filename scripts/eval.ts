@@ -1,17 +1,19 @@
 /**
- * Retrieval evaluation on data/golden.json (T-3.6, RAG §9.2).
+ * Retrieval evaluation (T-3.6, RAG §9.2) on the question set in data/client-library/golden.json (T-18.5; gitignored
+ * because the repo is public and the answers quote the client's papers). --golden <file> picks another set.
  *
  *   npm run eval                     run the pipeline here, on production data over the Cloudflare REST API
  *   npm run eval -- --remote         call the Render demo's admin search endpoint (records REST latency)
  *   options: --modes vector,keyword,hybrid,rerank  --searchK 30  --fuseTop 10  --rerankTop 10  --out file.json
  *   npm run eval -- --answers        answer evaluation (T-4.8): full pipeline + Groq + LLM judge, see eval-answers.ts
  *
- * A hit is correct when it is from the gold paper and section and its pages overlap the gold pages.
+ * A hit is correct when it is from the gold paper (and section, when the set gives one) and its pages overlap the gold
+ * pages. List questions report paper recall: the share of their gold papers among the distinct papers retrieved.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { RestAi, RestD1, RestVectorize } from "../src/server/cloudflare-rest";
 import { RETRIEVAL, retrieve, type Mode } from "../src/worker/rag/search";
-import { paperIdFor } from "../src/worker/routes/admin-papers";
+import { paperIdFor } from "../src/shared/ids";
 import { runAnswerEval } from "./eval-answers";
 
 const PROD_URL = "https://sustainiq-demo.onrender.com";
@@ -21,12 +23,28 @@ const PROD = { accountId: "e9233209373a92669b3057d4159652ff", d1: "804411b1-e5eb
 export interface Gold {
   id: string;
   question: string;
-  doi: string;
-  section: string;
+  /** The gold paper: its ID, or (older sets) its DOI. */
+  paperId?: string;
+  doi?: string;
+  section?: string;
   pages: [number, number];
   style: string;
   answer: string;
 }
+/** "List all X" question (T-18.5): answered across several papers; optional follow-up turn such as "List the references". */
+export interface GoldList {
+  id: string;
+  question: string;
+  papers: string[];
+  followUp?: string;
+}
+export interface GoldSet {
+  questions: Gold[];
+  lists?: GoldList[];
+  unanswerable: { id: string; question: string }[];
+}
+export const DEFAULT_GOLDEN = "data/client-library/golden.json";
+export const goldPaper = async (q: Gold) => q.paperId ?? (await paperIdFor("public", q.doi!));
 interface RankedHit {
   id: string;
   paper_id: string;
@@ -112,7 +130,7 @@ async function pool<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Prom
 }
 
 async function main() {
-  const golden = JSON.parse(await readFile("data/golden.json", "utf8")) as { questions: Gold[]; unanswerable: { id: string; question: string }[] };
+  const golden = JSON.parse(await readFile(opt("golden") ?? DEFAULT_GOLDEN, "utf8")) as GoldSet;
   if (args.includes("--answers")) {
     const out = opt("out");
     const report = await runAnswerEval(await localEnv(), golden, opt("only")?.split(","));
@@ -122,23 +140,31 @@ async function main() {
   const remote = args.includes("--remote");
   const modes = (opt("modes") ?? "vector,keyword,hybrid,rerank").split(",") as Mode[];
   const search = await searcher(remote);
-  const paperOf = new Map(await Promise.all(golden.questions.map(async (q) => [q.doi, await paperIdFor("public", q.doi)] as const)));
+  const paperOf = new Map(await Promise.all(golden.questions.map(async (q) => [q.id, await goldPaper(q)] as const)));
+  const lists = golden.lists ?? [];
 
   const report: Record<string, unknown> = { at: new Date().toISOString(), host: remote ? PROD_URL : "local (REST)", args };
-  console.log(`Golden set: ${golden.questions.length} answerable + ${golden.unanswerable.length} unanswerable · ${report.host}\n`);
+  console.log(`Golden set: ${golden.questions.length} answerable + ${lists.length} lists + ${golden.unanswerable.length} unanswerable · ${report.host}\n`);
   console.log("mode     recall@1 recall@6 recall@10  MRR   p50 ms  p95 ms");
 
   for (const mode of modes) {
     const rows = await pool(golden.questions, 4, async (q) => {
       const { hits, timings } = await search(q.question, mode);
-      const paperId = paperOf.get(q.doi);
+      const paperId = paperOf.get(q.id);
       const rank =
-        hits.findIndex((h) => h.paper_id === paperId && h.section === q.section && h.page_start <= q.pages[1] && h.page_end >= q.pages[0]) + 1;
+        hits.findIndex(
+          (h) => h.paper_id === paperId && (!q.section || h.section === q.section) && h.page_start <= q.pages[1] && h.page_end >= q.pages[0],
+        ) + 1;
       return { id: q.id, style: q.style, rank, top: topRerank(hits), ms: timings.roundTrip ?? timings.total ?? 0, timings };
     });
     const neg = await pool(golden.unanswerable, 4, async (q) => {
       const { hits } = await search(q.question, mode);
       return { id: q.id, top: topRerank(hits) };
+    });
+    const listRows = await pool(lists, 4, async (l) => {
+      const { hits } = await search(l.question, mode);
+      const found = new Set(hits.map((h) => h.paper_id));
+      return { id: l.id, recall: l.papers.filter((p) => found.has(p)).length / l.papers.length, papers: found.size };
     });
     const ranks = rows.map((r) => r.rank);
     const ms = rows.map((r) => r.ms);
@@ -150,11 +176,13 @@ async function main() {
       p50: pct(ms, 0.5),
       p95: pct(ms, 0.95),
     };
-    report[mode] = { summary, rows, unanswerable: neg };
+    report[mode] = { summary, rows, lists: listRows, unanswerable: neg };
     const f = (x: number) => x.toFixed(3).padStart(8);
     console.log(`${mode.padEnd(8)}${f(summary.recall1)}${f(summary.recall6)}${f(summary.recall10)}${f(summary.mrr)}${String(summary.p50).padStart(8)}${String(summary.p95).padStart(8)}`);
     const misses = rows.filter((r) => r.rank === 0 || r.rank > 6).map((r) => `${r.id}${r.rank ? `@${r.rank}` : ""}`);
     if (misses.length) console.log(`         missed@6: ${misses.join(" ")}`);
+    if (listRows.length)
+      console.log(`         list paper recall: ${listRows.map((l) => `${l.id} ${Math.round(l.recall * 100)}% (${l.papers} papers retrieved)`).join(" · ")}`);
     if (mode === "rerank") {
       const fmt = (xs: (number | null)[]) => xs.map((x) => (x === null ? "-" : x.toFixed(3))).join(" ");
       console.log(`         top rerank score, answerable & found@1: ${fmt(rows.filter((r) => r.rank === 1).map((r) => r.top).sort())}`);
