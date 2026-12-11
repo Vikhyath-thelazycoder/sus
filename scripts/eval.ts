@@ -69,7 +69,7 @@ const pct = (xs: number[], p: number) => [...xs].sort((a, b) => a - b)[Math.min(
 const topRerank = (hits: RankedHit[]) => (hits.length && hits[0]!.rerankScore !== undefined ? Math.max(...hits.map((h) => h.rerankScore!)) : null);
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
-type Search = (query: string, mode: Mode) => Promise<{ hits: RankedHit[]; timings: Record<string, number> }>;
+type Search = (query: string, mode: Mode, list?: boolean) => Promise<{ hits: RankedHit[]; timings: Record<string, number> }>;
 
 async function searcher(remote: boolean): Promise<Search> {
   const sizes = { searchK: num("searchK"), fuseTop: num("fuseTop"), rerankTop: num("rerankTop") ?? num("fuseTop") ?? RETRIEVAL.fuseTop }; // rank the whole pool
@@ -88,9 +88,10 @@ async function searcher(remote: boolean): Promise<Search> {
     };
   }
   const env = await localEnv();
-  return async (query: string, mode: Mode) => {
+  return async (query: string, mode: Mode, list = false) => {
     const t0 = Date.now();
-    const r = await retrieve(env, query, "admin-eval", { mode, ...sizes, rankingOnly: true });
+    // List questions use the list settings, as the answer pipeline does (sizes given on the command line still win).
+    const r = await retrieve(env, query, "admin-eval", { mode, ...(list ? {} : sizes), list, rankingOnly: true });
     return { hits: r.hits as RankedHit[], timings: { ...r.timings, total: Date.now() - t0 } };
   };
 }
@@ -162,7 +163,7 @@ async function main() {
       return { id: q.id, top: topRerank(hits) };
     });
     const listRows = await pool(lists, 4, async (l) => {
-      const { hits } = await search(l.question, mode);
+      const { hits } = await search(l.question, mode, true);
       const found = new Set(hits.map((h) => h.paper_id));
       return { id: l.id, recall: l.papers.filter((p) => found.has(p)).length / l.papers.length, papers: found.size };
     });

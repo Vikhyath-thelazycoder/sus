@@ -5,7 +5,8 @@
 import { LlmUnavailableError, StreamBrokenError, complete, llmConfigFromEnv, streamChat, type ChatMessage } from "../llm";
 import { cleanText } from "../../shared/text";
 import { LIBRARY_SUBJECTS, LIBRARY_SUBJECTS_SHORT } from "../../shared/library";
-import { retrieve, type Passage } from "./search";
+import { isListQuestion, previousSources, retrieve, type Passage, type PaperRef } from "./search";
+import { parseAuthors } from "../routes/papers";
 
 export const NOT_FOUND = "I couldn't find this in the papers.";
 export const DECLINE_OFF_TOPIC = `I can only help with questions about the research in this library: ${LIBRARY_SUBJECTS_SHORT}. Try asking about one of those.`;
@@ -169,12 +170,41 @@ export function checkAnswer(text: string, sourceCount: number, canary: string): 
   return { ok: true };
 }
 
+// ---------------------------------------------------------------- references follow-up (T-18.6)
+
+/** A short request for the references of the previous answer, and nothing else ("List the references", "sources?"). */
+export const isReferencesRequest = (q: string) =>
+  /^\s*(please\s+)?((list|show|give(\s+me)?|provide|what\s+are|cite)\s+)?(all\s+)?(the\s+)?(references|sources|citations|bibliography|papers\s+(you\s+)?(used|cited))(\s+(used|cited|for\s+(this|that|it|the\s+(above|previous|last))(\s+answer)?))?\s*(please)?\s*[.?!]*\s*$/i.test(q);
+
+const authorList = (json: string | null) => {
+  const names = parseAuthors(json).filter((a) => a !== "et al.");
+  const more = parseAuthors(json).length > 3 || parseAuthors(json).includes("et al.");
+  return names.length ? `${names.slice(0, 3).join(", ")}${more ? " et al." : ""}` : null;
+};
+
+/** One reference per cited paper, in the order the answer first cited them; each line cites its passage. */
+export function formatReferences(passages: Passage[], refs: Map<string, PaperRef>): string {
+  const lines = passages.map((p) => {
+    const r = refs.get(p.paperId);
+    const parts = [
+      authorList(r?.authors ?? p.authors),
+      `${r?.title ?? p.title}${(r?.year ?? p.year) ? ` (${r?.year ?? p.year})` : ""}`,
+      r?.journal ? `*${r.journal}*` : null,
+      (r?.doi ?? p.doi) ? `doi:${r?.doi ?? p.doi}` : null,
+    ].filter(Boolean);
+    return `${p.n}. ${parts.map((x) => x!.replace(/\.$/, "")).join(". ")} [${p.n}]`;
+  });
+  return `References for the previous answer:\n\n${lines.join("\n")}`;
+}
+
 // ---------------------------------------------------------------- runner
 
 export interface Steps {
   guard: (env: Env, question: string, uploads?: string[]) => Promise<GuardVerdict>;
   rewrite: (env: Env, question: string, history: Turn[]) => Promise<string>;
-  retrieve: (env: Env, question: string, ownerId: string, scope?: { chatId?: string; library?: boolean }) => Promise<Passage[]>;
+  retrieve: (env: Env, question: string, ownerId: string, scope?: { chatId?: string; library?: boolean; list?: boolean }) => Promise<Passage[]>;
+  /** The papers a previous answer cited (T-18.6 "List the references"); optional so older step sets still work. */
+  previous?: (env: Env, chunkIds: string[], ownerId: string, chatId: string | null) => Promise<{ passages: Passage[]; refs: Map<string, PaperRef> }>;
   generate: (
     env: Env,
     messages: ChatMessage[],
@@ -187,6 +217,7 @@ export const defaultSteps: Steps = {
   guard,
   rewrite,
   retrieve: async (env, q, ownerId, scope) => (await retrieve(env, q, ownerId, scope)).passages,
+  previous: previousSources,
   generate: (env, messages, onToken, signal) => streamChat(llmConfigFromEnv(env), messages, onToken, { signal }),
 };
 
@@ -227,12 +258,25 @@ export async function answer(
     uploads?: string[];
     chatId?: string;
     library?: boolean;
+    /** Chunk IDs the previous answer in this chat cited, in citation order (for "List the references"). */
+    previousChunkIds?: string[];
   },
   emit: Emit,
   steps: Steps = defaultSteps,
 ): Promise<AnswerResult> {
   const question = cleanText(input.question).trim();
   const base = { question, sources: [] as Passage[], model: null, notFound: false };
+
+  // "List the references" after an answer: the papers that answer cited, straight from their stored details.
+  // Not a new search (that found nothing in T-18.5) and not written by the model, so references can't be invented.
+  if (isReferencesRequest(question) && input.previousChunkIds?.length) {
+    const prev = await (steps.previous ?? previousSources)(env, input.previousChunkIds, input.ownerId, input.chatId ?? null);
+    if (prev.passages.length) {
+      const content = formatReferences(prev.passages, prev.refs);
+      await emit({ type: "token", text: content });
+      return { ...base, content, status: "ok", sources: prev.passages };
+    }
+  }
 
   // Regex screen on the raw text first; the model topic check needs the standalone question, or a follow-up
   // like "which paper said that?" looks off-topic.
@@ -246,7 +290,8 @@ export async function answer(
   }
 
   await emit({ type: "status", step: "searching" });
-  const passages = await steps.retrieve(env, standalone, input.ownerId, { chatId: input.chatId, library: input.library });
+  const scope = { chatId: input.chatId, library: input.library, ...(isListQuestion(standalone) ? { list: true } : {}) };
+  const passages = await steps.retrieve(env, standalone, input.ownerId, scope);
   if (!passages.length) {
     await emit({ type: "token", text: NOT_FOUND });
     return { ...base, question: standalone, content: NOT_FOUND, status: "ok", notFound: true };

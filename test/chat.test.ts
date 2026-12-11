@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { identity } from "../src/worker/security/identity";
 import type { AppEnv } from "../src/worker/types";
-import { cacheKey, chatRoutes } from "../src/worker/routes/chat";
+import { cacheKey, chatRoutes, citedChunkIds } from "../src/worker/routes/chat";
 import type { Steps } from "../src/worker/rag/answer";
 import type { Passage } from "../src/worker/rag/search";
 import { postJson } from "./helpers";
@@ -188,5 +188,15 @@ describe("library switch per chat (T-7.12)", () => {
     await ask({ question: q, useLibrary: false });
     expect(calls.generate).toBe(2);
     expect(await env.CACHE.get(await cacheKey(q))).toBeNull();
+  });
+});
+
+describe("previous answer's citations (T-18.6)", () => {
+  it("reads chunk IDs in citation order and ignores anything malformed", () => {
+    const id = (n: number) => `p_${"a".repeat(24)}:c${n}`;
+    expect(citedChunkIds(JSON.stringify([{ n: 2, chunkIds: [id(5)] }, { n: 1, chunkIds: [id(1), id(2)] }]))).toEqual([id(1), id(2), id(5)]);
+    expect(citedChunkIds(JSON.stringify([{ n: 1, chunkIds: ["x' OR 1=1", 7] }]))).toEqual([]);
+    expect(citedChunkIds("not json")).toEqual([]);
+    expect(citedChunkIds(null)).toEqual([]);
   });
 });

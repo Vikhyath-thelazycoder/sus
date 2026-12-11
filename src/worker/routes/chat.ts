@@ -21,9 +21,23 @@ const schema = z.strictObject({
 });
 
 const CACHE_TTL = 24 * 60 * 60;
-const CACHE_VERSION = "v3"; // bump when the prompt, retrieval or the indexed papers change (v3: client library replaced the demo papers)
+const CACHE_VERSION = "v4"; // bump when the prompt, retrieval or the indexed papers change (v4: score cutoff, list retrieval)
 
 /** Only questions with no history from owners with no uploads are cached, so an entry is public-only (SECURITY §8). */
+/** Chunk IDs from a stored answer's citations ([{ n, chunkIds }]), in citation order; anything malformed is ignored. */
+export function citedChunkIds(json: string | null): string[] {
+  try {
+    const v: unknown = JSON.parse(json ?? "[]");
+    if (!Array.isArray(v)) return [];
+    return v
+      .filter((c): c is { n: number; chunkIds: unknown[] } => typeof c?.n === "number" && Array.isArray(c?.chunkIds))
+      .sort((a, b) => a.n - b.n)
+      .flatMap((c) => c.chunkIds.filter((id): id is string => typeof id === "string" && /^p_[0-9a-f]{24}:c\d{1,4}$/.test(id)));
+  } catch {
+    return [];
+  }
+}
+
 export async function cacheKey(question: string): Promise<string> {
   const norm = cleanText(question).toLowerCase().replace(/\s+/g, " ").replace(/[?.!\s]+$/, "").trim();
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(norm));
@@ -56,6 +70,7 @@ export function chatRoutes(steps: Steps = defaultSteps) {
 
     let chatId = requested;
     let history: Turn[] = [];
+    let previousChunkIds: string[] = [];
     let saved: number | null = null;
     if (chatId) {
       const found = await db
@@ -71,6 +86,14 @@ export function chatRoutes(steps: Steps = defaultSteps) {
         .bind(chatId, ownerId)
         .all<Turn>();
       history = results.reverse();
+      // The last answer's sources, for a "List the references" follow-up (T-18.6).
+      const last = await db
+        .prepare(
+          "SELECT citations_json FROM messages WHERE chat_id = ?1 AND owner_id = ?2 AND role = 'assistant' AND status = 'ok' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(chatId, ownerId)
+        .first<{ citations_json: string | null }>();
+      previousChunkIds = citedChunkIds(last?.citations_json ?? null);
       // A chat made for an upload (POST /api/chats) is titled by its first question.
       if (!history.length)
         await db
@@ -114,7 +137,7 @@ export function chatRoutes(steps: Steps = defaultSteps) {
         } else {
           result = await answer(
             c.env,
-            { question, history, ownerId, uploads, chatId, library, signal: c.req.raw.signal },
+            { question, history, ownerId, uploads, chatId, library, previousChunkIds, signal: c.req.raw.signal },
             send,
             steps,
           );

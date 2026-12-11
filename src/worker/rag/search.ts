@@ -17,7 +17,32 @@ export const RETRIEVAL = {
   rerankTop: 6,
   /** Prompt context budget for passages (T-3.5). */
   maxContextTokens: 3000,
+  /**
+   * Below this best reranker score (0–1) the library has nothing on the question: answer "not found" instead of
+   * letting the model stretch loosely related passages (T-18.6). On the client set, answerable questions scored
+   * ≥ 0.973 and out-of-library ones ≤ 0.147 (docs/evidence/P18.md).
+   */
+  minRerankScore: 0.5,
+  /**
+   * "List all X" questions (T-18.6) need breadth across papers, not the 6 best passages (often 2–3 papers):
+   * more candidates, more passages, at most `maxPerPaper` passages from any one paper, and a larger budget.
+   */
+  list: { fuseTop: 30, rerankTop: 12, maxPerPaper: 2, maxContextTokens: 4500 },
 } as const;
+
+/** A question that asks for a list across papers ("List…", "Which … are/were/have…"): gets the list settings. */
+export const isListQuestion = (q: string) =>
+  /^\s*(please\s+)?(list|name|enumerate|compare)\b|^\s*(which|what)\b[^?]*\b(are|were|have)\b/i.test(q);
+
+/** Keep ranked items in order, but at most `max` from any one paper. */
+export function capPerPaper<T extends { paper_id: string }>(items: T[], max: number): T[] {
+  const seen = new Map<string, number>();
+  return items.filter((it) => {
+    const n = seen.get(it.paper_id) ?? 0;
+    seen.set(it.paper_id, n + 1);
+    return n < max;
+  });
+}
 
 export type Mode = "vector" | "keyword" | "hybrid" | "rerank";
 
@@ -242,6 +267,8 @@ export interface RetrieveOptions {
   chatId?: string;
   /** Search the library (curated papers and uploads not tied to a chat); default on (T-7.12). */
   library?: boolean;
+  /** Use the list settings (RETRIEVAL.list): breadth across papers. */
+  list?: boolean;
 }
 
 export interface RetrieveResult {
@@ -254,8 +281,10 @@ export interface RetrieveResult {
 export async function retrieve(env: Env, query: string, ownerId: string, opts: RetrieveOptions = {}): Promise<RetrieveResult> {
   const mode = opts.mode ?? "rerank";
   const searchK = opts.searchK ?? RETRIEVAL.searchK;
-  const fuseTop = opts.fuseTop ?? RETRIEVAL.fuseTop;
-  const rerankTop = opts.rerankTop ?? RETRIEVAL.rerankTop;
+  const fuseTop = opts.fuseTop ?? (opts.list ? RETRIEVAL.list.fuseTop : RETRIEVAL.fuseTop);
+  const rerankTop = opts.rerankTop ?? (opts.list ? RETRIEVAL.list.rerankTop : RETRIEVAL.rerankTop);
+  const maxContextTokens = opts.maxContextTokens ?? (opts.list ? RETRIEVAL.list.maxContextTokens : RETRIEVAL.maxContextTokens);
+  const perPaper = opts.list ? RETRIEVAL.list.maxPerPaper : Infinity;
   const timings: Record<string, number> = {};
   const timed = async <T>(name: string, p: Promise<T>): Promise<T> => {
     const t0 = Date.now();
@@ -290,14 +319,16 @@ export async function retrieve(env: Env, query: string, ownerId: string, opts: R
     wantKeyword && chatId ? timed("chatKeyword", keywordSearch(env, query, ownerId, searchK, chatId)) : none,
   ]);
 
-  const fused =
+  const merged =
     mode === "vector"
-      ? vector.slice(0, fuseTop)
+      ? vector
       : mode === "keyword"
-        ? rrf([keyword, chatKeyword]).slice(0, fuseTop)
+        ? rrf([keyword, chatKeyword])
         : // The chat's PDFs count twice: the user attached them for this chat, and right after upload they aren't in
           // Vectorize yet, so otherwise a curated chunk top of the vector list would tie them (T-7.9).
-          rrf([vector.map((v) => v.id), keyword, chatKeyword, chatKeyword]).slice(0, fuseTop);
+          rrf([vector.map((v) => v.id), keyword, chatKeyword, chatKeyword]);
+  // List questions: spread the reranker's candidates over more papers (chunk IDs start with the paper ID).
+  const fused = (opts.list ? capPerPaper(merged.map((m) => ({ ...m, paper_id: m.id.split(":")[0]! })), perPaper + 1) : merged).slice(0, fuseTop);
 
   const scope = [chatId ?? null, library] as const;
   const rows = await timed("d1", fetchChunks(env, fused.map((f) => f.id), ownerId, ...scope));
@@ -312,14 +343,66 @@ export async function retrieve(env: Env, query: string, ownerId: string, opts: R
     const scored = hits.map((h, i) => ({ ...h, rerankScore: scores[i]! }));
     const byRerank = [...scored].sort((a, b) => b.rerankScore - a.rerankScore).map((h) => h.id);
     const byId = new Map(scored.map((h) => [h.id, h]));
-    hits = rrf([scored.map((h) => h.id), byRerank])
-      .slice(0, rerankTop)
-      .map((f) => ({ ...byId.get(f.id)!, score: f.score }));
+    const ranked = rrf([scored.map((h) => h.id), byRerank]).map((f) => ({ ...byId.get(f.id)!, score: f.score }));
+    hits = capPerPaper(ranked, perPaper).slice(0, rerankTop);
+    // Nothing in the library is really about this question: no passages, so the answer is "not found" (T-18.6).
+    // The eval (rankingOnly) still gets the ranking to measure.
+    const best = Math.max(...scored.map((h) => h.rerankScore));
+    if (best < RETRIEVAL.minRerankScore && !opts.rankingOnly) return { hits: [], passages: [], timings: { ...timings, belowMinScore: 1 } };
   }
 
   if (opts.rankingOnly) return { hits, passages: [], timings };
   const top = mode === "rerank" ? hits : hits.slice(0, rerankTop);
   const neighbourIds = top.flatMap((h) => [`${h.paper_id}:c${h.idx - 1}`, `${h.paper_id}:c${h.idx + 1}`]);
   const neighbours = await timed("neighbours", fetchChunks(env, [...new Set(neighbourIds)], ownerId, ...scope));
-  return { hits, passages: buildPassages(top, neighbours, opts.maxContextTokens), timings };
+  return { hits, passages: buildPassages(top, neighbours, maxContextTokens), timings };
+}
+
+// ---------------------------------------------------------------- previous answer's sources (T-18.6)
+
+export interface PaperRef {
+  id: string;
+  title: string;
+  authors: string | null;
+  year: number | null;
+  journal: string | null;
+  doi: string | null;
+}
+
+/**
+ * The papers behind the chunks a previous answer cited, as citable passages (one per paper, in citation order) plus
+ * their reference details. Same owner and expiry checks as search: a chunk the caller can't see is dropped.
+ */
+export async function previousSources(
+  env: Env,
+  chunkIds: string[],
+  ownerId: string,
+  chatId: string | null,
+): Promise<{ passages: Passage[]; refs: Map<string, PaperRef> }> {
+  const rows = await fetchChunks(env, chunkIds.slice(0, 100), ownerId, chatId, true);
+  const firstPerPaper = capPerPaper(chunkIds.flatMap((id) => (rows.has(id) ? [rows.get(id)!] : [])), 1);
+  if (!firstPerPaper.length) return { passages: [], refs: new Map() };
+  const ids = firstPerPaper.map((r) => r.paper_id);
+  const { results } = await env.DB.prepare(
+    `SELECT id, title, authors, year, journal, doi FROM papers WHERE id IN (${ids.map((_, i) => `?${i + 2}`).join(", ")})
+       AND owner_id IN ('public', ?1)`,
+  )
+    .bind(ownerId, ...ids)
+    .all<PaperRef>();
+  const passages = firstPerPaper.map((r, i) => ({
+    n: i + 1,
+    chunkIds: [r.id],
+    paperId: r.paper_id,
+    title: r.title,
+    year: r.year,
+    doi: r.doi,
+    authors: r.authors,
+    section: r.section,
+    pageStart: r.page_start,
+    pageEnd: r.page_end,
+    ownerId: r.owner_id,
+    text: r.text,
+    score: 1,
+  }));
+  return { passages, refs: new Map(results.map((p) => [p.id, p])) };
 }

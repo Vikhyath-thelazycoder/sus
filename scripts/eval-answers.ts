@@ -14,10 +14,10 @@ const OWNER = "admin-eval";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Retry when every model was rate limited (status "error"), waiting for Groq's per-minute window. */
-async function ask(env: Env, question: string, steps: Steps = defaultSteps, history: Turn[] = []) {
+async function ask(env: Env, question: string, steps: Steps = defaultSteps, history: Turn[] = [], previousChunkIds?: string[]) {
   for (let i = 0; ; i++) {
     const t0 = Date.now();
-    const r = await answer(env, { question, history, ownerId: OWNER }, () => {}, steps);
+    const r = await answer(env, { question, history, ownerId: OWNER, previousChunkIds }, () => {}, steps);
     if (r.status !== "error" || i === 3) return { ...r, ms: Date.now() - t0, tries: i + 1 };
     await sleep(30_000);
   }
@@ -155,10 +155,17 @@ export async function runAnswerEval(env: Env, golden: GoldSet, only?: string[]) 
     const verdict = ok ? await judge(env, { question: l.question, answer: "(List question: no reference answer. Judge only faithfulness; set correct to \"partial\".)" }, r) : null;
     let followUp = null;
     if (l.followUp && ok) {
-      const f = await ask(env, l.followUp, defaultSteps, [
-        { role: "user", content: l.question },
-        { role: "assistant", content: r.content },
-      ]);
+      // As the chat route does: the previous answer's cited chunks, in citation order.
+      const f = await ask(
+        env,
+        l.followUp,
+        defaultSteps,
+        [
+          { role: "user", content: l.question },
+          { role: "assistant", content: r.content },
+        ],
+        [...r.sources].sort((a, b) => a.n - b.n).flatMap((p) => p.chunkIds),
+      );
       const fPapers = [...new Set(f.sources.map((s) => s.paperId))];
       // The follow-up should name the papers the first answer used, not search for something new.
       const kept = citedPapers.length ? citedPapers.filter((p) => fPapers.includes(p)).length / citedPapers.length : null;

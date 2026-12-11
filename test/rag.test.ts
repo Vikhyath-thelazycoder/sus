@@ -3,7 +3,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { EMBED_DIMS, RERANK_MODEL } from "../src/worker/platform";
 import {
   buildPassages,
+  capPerPaper,
   fetchChunks,
+  isListQuestion,
+  previousSources,
   joinBodies,
   keywordSearch,
   ownerFilter,
@@ -180,5 +183,44 @@ describe("passages (T-3.5)", () => {
     expect(tokens).toBeLessThanOrEqual(3000);
     expect(ps[0]!.chunkIds[0]).toBe("p:c0"); // best hit always first
     expect(ps.length).toBe(5);
+  });
+});
+
+describe("client-library fixes (T-18.6)", () => {
+  const withRerank = (score: number) => {
+    const AI = {
+      run: async (model: string, input: { text?: string[]; contexts?: unknown[] }) =>
+        model === RERANK_MODEL
+          ? { response: input.contexts!.map((_, id) => ({ id, score })) }
+          : { data: input.text!.map(() => Array(EMBED_DIMS).fill(0.01)) },
+    };
+    const VECTORIZE = { query: async () => ({ matches: [{ id: "p_pub1:c0", score: 0.9 }, { id: "p_pub2:c0", score: 0.8 }] }) };
+    return { ...env, AI, VECTORIZE } as unknown as Env;
+  };
+
+  it("returns nothing when the best reranker score is below the cutoff, but the eval still sees the ranking", async () => {
+    const weak = await retrieve(withRerank(0.1), "perovskite solar cells", A);
+    expect(weak.hits).toEqual([]);
+    expect(weak.passages).toEqual([]);
+    expect((await retrieve(withRerank(0.1), "perovskite solar cells", A, { rankingOnly: true })).hits.length).toBeGreaterThan(0);
+    expect((await retrieve(withRerank(0.9), "PLA compost", A)).passages.length).toBeGreaterThan(0);
+  });
+
+  it("recognises list questions and caps passages per paper in rank order", () => {
+    for (const q of ["List the biopolymers used to make paper hydrophobic", "Which materials have been combined with latex?", "which fibres are used in composites", "Name the coatings"])
+      expect(isListQuestion(q)).toBe(true);
+    for (const q of ["What did adding 10 phr of CMC do?", "Which kind of alginate made the better barrier?", "How does latex improve water resistance?"])
+      expect(isListQuestion(q)).toBe(false);
+    const items = ["a", "a", "b", "a", "c", "b", "b"].map((paper_id, i) => ({ paper_id, i }));
+    expect(capPerPaper(items, 2).map((x) => x.i)).toEqual([0, 1, 2, 4, 5]);
+  });
+
+  it("rebuilds a previous answer's sources: one passage per paper, citation order, owner-checked", async () => {
+    const { passages, refs } = await previousSources(env, ["p_pub2:c0", "p_pub1:c1", "p_pub1:c0", "p_userb:c0"], A, null);
+    expect(passages.map((p) => [p.n, p.paperId, p.chunkIds[0]])).toEqual([
+      [1, "p_pub2", "p_pub2:c0"],
+      [2, "p_pub1", "p_pub1:c1"],
+    ]);
+    expect([...refs.keys()].sort()).toEqual(["p_pub1", "p_pub2"]);
   });
 });

@@ -12,6 +12,8 @@ import {
   citedNumbers,
   escapeTags,
   guard,
+  formatReferences,
+  isReferencesRequest,
   type AnswerEvent,
   type Steps,
 } from "../src/worker/rag/answer";
@@ -229,5 +231,43 @@ describe("pipeline paths (T-4.6)", () => {
     const { s } = steps(["Yes [1]."], { guard: async (_e, q) => (seen.push(q), "ok") });
     await run(s, "Does​ PLA‮ compost?");
     expect(seen).toEqual(["Does PLA compost?"]);
+  });
+});
+
+describe("references follow-up (T-18.6)", () => {
+  it("recognises only short requests for the previous answer's references", () => {
+    for (const q of ["List the references", "list the references.", "References?", "Show the sources", "Give me the citations please", "What are the references for this answer?", "papers you cited"])
+      expect(isReferencesRequest(q)).toBe(true);
+    for (const q of ["Which sources discuss alginate coatings?", "List the biopolymers used to make paper hydrophobic", "references on PLA composting"])
+      expect(isReferencesRequest(q)).toBe(false);
+  });
+
+  it("formats one cited line per paper from the stored details, with up to three authors", () => {
+    const refs = new Map([
+      ["p", { id: "p", title: "PLA paper", authors: JSON.stringify(["A. One", "B. Two", "C. Three", "et al."]), year: 2020, journal: "Polymers", doi: "10.1/x" }],
+    ]);
+    expect(formatReferences([passage(1)], refs)).toBe("References for the previous answer:\n\n1. A. One, B. Two, C. Three et al. PLA paper (2020). *Polymers*. doi:10.1/x [1]");
+  });
+
+  it("answers from the previous answer's papers without searching or calling the model", async () => {
+    const searched = vi.fn(async () => [passage(1)]);
+    const { s } = steps([], {
+      retrieve: searched,
+      previous: async () => ({ passages: [passage(1), passage(2)], refs: new Map() }),
+    });
+    const events: AnswerEvent[] = [];
+    const r = await answer(env, { question: "List the references", history: [{ role: "user", content: "q" }], ownerId: "o", previousChunkIds: ["p:c1", "p:c2"] }, (e) => {
+      events.push(e);
+    }, s);
+    expect(searched).not.toHaveBeenCalled();
+    expect(r.status).toBe("ok");
+    expect(r.sources.map((p) => p.n)).toEqual([1, 2]);
+    expect(checkAnswer(r.content, 2, "SIQ-x").ok).toBe(true);
+  });
+
+  it("without a previous answer, falls back to the normal pipeline", async () => {
+    const { s } = steps(["Not this way [1]."], { previous: async () => { throw new Error("must not be called"); } });
+    const r = await answer(env, { question: "List the references", history: [], ownerId: "o" }, () => {}, s);
+    expect(r.status).toBe("ok");
   });
 });
