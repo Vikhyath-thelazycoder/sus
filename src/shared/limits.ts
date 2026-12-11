@@ -31,4 +31,6 @@ export const LOADER = {
   maxChunks: 5000,
   /** Chunks per request (the server accepts up to 32). */
   chunksPerRequest: 20,
+  /** One request may take this long before it is aborted and retried (a hung Render connection once stalled a load for hours). */
+  requestTimeoutMs: 120_000,
 } as const;

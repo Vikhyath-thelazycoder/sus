@@ -220,8 +220,10 @@ async function withRetry(send: () => Promise<Response>, attempts = 4): Promise<R
 function api(base: string, token: string, method: string, path: string, body?: unknown) {
   return fetch(`${base}${path}`, {
     method,
-    headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+    // The request guard wants JSON on every non-GET request, even a bodiless DELETE (else 415).
+    headers: { Authorization: `Bearer ${token}`, ...(method !== "GET" ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(LOADER.requestTimeoutMs), // aborts throw, and withRetry retries them
   });
 }
 

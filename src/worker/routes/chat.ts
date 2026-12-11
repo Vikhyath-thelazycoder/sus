@@ -21,7 +21,7 @@ const schema = z.strictObject({
 });
 
 const CACHE_TTL = 24 * 60 * 60;
-const CACHE_VERSION = "v2"; // bump when the prompt, retrieval or the indexed papers change (v2: front matter cleaned)
+const CACHE_VERSION = "v3"; // bump when the prompt, retrieval or the indexed papers change (v3: client library replaced the demo papers)
 
 /** Only questions with no history from owners with no uploads are cached, so an entry is public-only (SECURITY §8). */
 export async function cacheKey(question: string): Promise<string> {
